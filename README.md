@@ -1,14 +1,14 @@
-# pico-serialport
+# pikoc-serialport
 
-Serial ports for [Pico](https://github.com/padcom/pico-lang): open a port, set its speed and framing, read and write bytes, and list the ports a machine has.
+Serial ports for [Pikoc](https://github.com/aplaline/pikoc): open a port, set its speed and framing, read and write bytes, and list the ports a machine has.
 
-It's the native piece behind Pico Desktop's serial feature. It doesn't depend on Pico Desktop and works in any Pico program.
+It's the native piece behind Pikoc Desktop's serial feature. It doesn't depend on Pikoc Desktop and works in any Pikoc program.
 
-Status: **spike, Linux only.** It shows that a native serial loopback works from Pico (Pico Desktop plan §13). macOS and Windows backends come later, with the same API.
+Status: **spike, Linux only.** It shows that a native serial loopback works from Pikoc (Pikoc Desktop plan §13). macOS and Windows backends come later, with the same API.
 
 ## Use
 
-```pico
+```pikoc
 import { listPorts, openPort, Parity } from "padcom/serialport"
 
 for (const p of await listPorts()) {
@@ -36,7 +36,7 @@ port.close()
   - `flush()`, which drops pending input and output;
   - `for await` over the chunks.
 
-  `ByteStream` is the transport-neutral interface for protocol libraries (Modbus, GRBL, …): they take any byte stream, not only a serial port. It is the standard library's (`std/streams`, pico 0.10.0), re-exported here, so a serial port, `std/net`'s `TcpStream` and `UdpStream`, `std/fs`' `FileStream` and `bytePipe()` all fit the same code.
+  `ByteStream` is the transport-neutral interface for protocol libraries (Modbus, GRBL, …): they take any byte stream, not only a serial port. It is the standard library's (`std/streams`, pikoc 0.10.0), re-exported here, so a serial port, `std/net`'s `TcpStream` and `UdpStream`, `std/fs`' `FileStream` and `bytePipe()` all fit the same code.
 - `listPorts()` lists the ttys that have a device behind them, except 8250 placeholders (sysfs `type` 0). USB adapters also carry their vendor and product IDs, serial number, manufacturer and product name.
 - Errors are `SerialError` with a `code`:
   - `NOT_FOUND`;
@@ -56,20 +56,20 @@ port.close()
 - with a path and a baud rate, it sends what you type and prints what arrives.
 
 ```sh
-pico run examples/monitor.pi
-pico run examples/monitor.pi -- /dev/ttyUSB0 115200
+pikoc run examples/monitor.pi
+pikoc run examples/monitor.pi -- /dev/ttyUSB0 115200
 ```
 
 ## Known limits
 
-- It needs pico 0.10.0 or later: `std/posix`, `std/streams`' `ByteStream` and `DataView`. Ports are listed through [pico-linux-sysfs](https://github.com/padcom/pico-linux-sysfs).
-- Closing a port ends a `read()` that is already waiting: it settles with `null`. This needs pico 0.4.3 or later (`Reader.close()`, [#100](https://github.com/padcom/pico-lang/issues/100)). With pico 0.4.2, a waiting read keeps the program from ending.
+- It needs pikoc 0.15.0 or later (`std/posix`, `std/streams`' `ByteStream`, `DataView`). Ports are listed through [pikoc-linux-sysfs](https://github.com/aplaline/pikoc-linux-sysfs).
+- Closing a port ends a `read()` that is already waiting: it settles with `null`. This needs pikoc 0.4.3 or later (`Reader.close()`, [#100](https://github.com/aplaline/pikoc/issues/100)). With pikoc 0.4.2, a waiting read keeps the program from ending.
 - Linux only so far. A program using this package builds on every native target and on wasm32-wasi, but off Linux `listPorts()` is empty and `openPort` fails with `UNSUPPORTED`. It doesn't build for wasm32-browser, which has no `std/process`.
 
 ## Tests
 
 ```sh
-pico test .
+pikoc test .
 ```
 
 The tests need no hardware:

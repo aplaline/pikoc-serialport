@@ -1,7 +1,7 @@
 // A tiny serial monitor.
 //
-//   pico run examples/monitor.pi                         lists the ports
-//   pico run examples/monitor.pi -- /dev/ttyUSB0 115200  what you type goes to the port, what arrives is printed
+//   pikoc run examples/monitor.pi                         lists the ports
+//   pikoc run examples/monitor.pi -- /dev/ttyUSB0 115200  what you type goes to the port, what arrives is printed
 import { args, stdin, stdout, stderr, exit } from "std/process"
 import { SerialError, SerialPort, listPorts, openPort } from "../index"
 

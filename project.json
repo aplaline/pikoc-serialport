@@ -1,10 +1,10 @@
 {
   "name": "padcom/serialport",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "dependencies": {
-    "padcom/pico-linux-sysfs": {
-      "git": "https://github.com/padcom/pico-linux-sysfs",
-      "tag": "v0.1.0"
+    "padcom/pikoc-linux-sysfs": {
+      "git": "https://github.com/aplaline/pikoc-linux-sysfs",
+      "tag": "v0.2.0"
     }
   }
 }
