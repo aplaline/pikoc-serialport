@@ -2,19 +2,19 @@
   "version": 1,
   "packages": [
     {
-      "name": "padcom/pico-linux-sysfs",
-      "version": "0.1.0",
-      "git": "https://github.com/padcom/pico-linux-sysfs",
-      "ref": "tag:v0.1.0",
-      "commit": "82aa63970af8cbe42b0b636d64267ae8666588e2",
-      "hash": "sha256:d0d778361faafde0ef997ee9f5ce8f2ed8019ae1916cf198ecfc8ef39bc58678"
+      "name": "padcom/pikoc-linux-sysfs",
+      "version": "0.2.0",
+      "git": "https://github.com/aplaline/pikoc-linux-sysfs",
+      "ref": "tag:v0.2.0",
+      "commit": "5e9e3d03a1b24124ef26a6c62cbfb95688fc36ec",
+      "hash": "sha256:4f2237947cc0cc670e4144953b5b9c2eac422a7c237ded95df10fb8bbe061e9c"
     },
     {
       "name": "padcom/serialport",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "path": ".",
       "dependencies": {
-        "padcom/pico-linux-sysfs": "padcom/pico-linux-sysfs@0.1.0"
+        "padcom/pikoc-linux-sysfs": "padcom/pikoc-linux-sysfs@0.2.0"
       }
     }
   ]

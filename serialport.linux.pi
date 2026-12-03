@@ -5,7 +5,16 @@ import * as t from "c:termios.h"
 import { Reader, Writer } from "std/process"
 import { EACCES, EBUSY, ENOENT, ENOTTY, EPERM, F_SETFL, O_CLOEXEC, O_NOCTTY, O_NONBLOCK, O_RDWR, close as closeFd, dup, errno,
   errnoMessage, fcntl, ioctl, open as openFd } from "std/posix"
-import { CFLAG_OFFSET, TERMIOS_BYTES, cfmakeraw, cfsetspeed, speedConstant, tcflush, tcgetattr, tcsetattr } from "./posix"
+import {
+  CFLAG_OFFSET,
+  TERMIOS_BYTES,
+  cfmakeraw,
+  cfsetspeed,
+  speedConstant,
+  tcflush,
+  tcgetattr,
+  tcsetattr
+} from "./posix"
 import { ByteStream } from "./stream"
 import { FlowControl, Parity, SerialError, SerialOptions } from "./types"
 
@@ -76,8 +85,13 @@ function configure(fd: c_int, path: string, options: SerialOptions): void throws
   if (unsafe { cfsetspeed(p, speed as u32) } != 0) {
     throw failure(path, `setting ${options.baudRate} baud`)
   }
-  const view = new DataView(tio)
-  view.setUint32(CFLAG_OFFSET, framing(view.getUint32(CFLAG_OFFSET, true), options), true)
+  // `tio` is a whole termios, so the c_cflag at CFLAG_OFFSET is in range.
+  try {
+    const view = new DataView(tio)
+    view.setUint32(CFLAG_OFFSET, framing(view.getUint32(CFLAG_OFFSET, true), options), true)
+  } catch (e: RangeError) {
+    panic(`serialport: ${e.message}`)
+  }
   if (unsafe { tcsetattr(fd, t.TCSANOW, p) } != 0) {
     throw failure(path, "applying its settings")
   }
@@ -124,8 +138,8 @@ export class SerialPort implements ByteStream {
     }
   }
 
-  /// Closes the port. A `read()` still waiting settles with `null`, as at the end (needs pico with
-  /// `Reader.close()`, pico-lang #100).
+  /// Closes the port. A `read()` still waiting settles with `null`, as at the end (needs pikoc with
+  /// `Reader.close()`, pikoc #100).
   public close(): void {
     if (closed) {
       return
@@ -138,8 +152,8 @@ export class SerialPort implements ByteStream {
   }
 
   /// `for await (const chunk of port)`.
-  public asyncIterator(): Reader {
-    return reader
+  public asyncIterator(): AsyncIterator<Uint8Array, IoError> {
+    return reader.asyncIterator()
   }
 }
 

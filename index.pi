@@ -1,4 +1,4 @@
-// pico-serialport: serial ports for Pico (Linux first; macOS and Windows follow), and the
+// pikoc-serialport: serial ports for Pikoc (Linux first; macOS and Windows follow), and the
 // transport-neutral ByteStream that protocol libraries consume.
 export { ByteStream } from "./stream"
 export { FlowControl, Parity, SerialError, SerialOptions, SerialPort, openPort } from "./serialport"

@@ -10,7 +10,7 @@ permissions:
 
 env:
   # 0.10.1 (0.10.0 plus #195: parallel workers fetch git dependencies safely); 0.10.0 is the first release with std/posix, std/streams' ByteStream and DataView, which this package uses (README).
-  PICO_VERSION: 0.10.1
+  PIKOC_VERSION: 0.15.0
 
 jobs:
   ci:
@@ -32,45 +32,45 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned Pico
+      - name: Install the pinned Pikoc
         env:
           GH_TOKEN: ${{ github.token }}
         # Fails the job if the release is missing: nothing below is optional.
         run: |
-          v=$PICO_VERSION
+          v=$PIKOC_VERSION
           case "${{ matrix.target }}" in windows-*) archive=zip ;; *) archive=tar.gz ;; esac
-          gh release download "v$v" -R padcom/pico-lang -p "pico-$v-${{ matrix.target }}.$archive" -D "$RUNNER_TEMP"
-          mkdir -p "$RUNNER_TEMP/pico"
+          gh release download "v$v" -R aplaline/pikoc -p "pikoc-$v-${{ matrix.target }}.$archive" -D "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/pikoc"
           if [ "$archive" = zip ]; then
-            unzip -q "$RUNNER_TEMP/pico-$v-${{ matrix.target }}.zip" -d "$RUNNER_TEMP/pico"
-            cygpath -w "$(dirname "$(find "$RUNNER_TEMP/pico" -type f -name pico.exe | head -1)")" >> "$GITHUB_PATH"
+            unzip -q "$RUNNER_TEMP/pikoc-$v-${{ matrix.target }}.zip" -d "$RUNNER_TEMP/pikoc"
+            cygpath -w "$(dirname "$(find "$RUNNER_TEMP/pikoc" -type f -name pikoc.exe | head -1)")" >> "$GITHUB_PATH"
           else
-            tar -xzf "$RUNNER_TEMP/pico-$v-${{ matrix.target }}.tar.gz" -C "$RUNNER_TEMP/pico"
-            dirname "$(find "$RUNNER_TEMP/pico" -type f -name pico -perm -u+x | head -1)" >> "$GITHUB_PATH"
+            tar -xzf "$RUNNER_TEMP/pikoc-$v-${{ matrix.target }}.tar.gz" -C "$RUNNER_TEMP/pikoc"
+            dirname "$(find "$RUNNER_TEMP/pikoc" -type f -name pikoc -perm -u+x | head -1)" >> "$GITHUB_PATH"
           fi
       - name: Format
         run: |
-          pico --version
-          pico fmt --check .
+          pikoc --version
+          pikoc fmt --check .
       - name: Lint
         if: ${{ matrix.linux }}
-        run: pico lint .
+        run: pikoc lint .
       # Off Linux the Linux backend can't be checked: it names termios constants other systems lack.
       - name: Lint (without the Linux-only files)
         if: ${{ !matrix.linux }}
         run: |
           echo "::warning::serialport.linux.pi, list.linux.pi, posix.pi and their tests aren't linted on ${{ matrix.target }}: they use Linux's termios."
-          pico lint index.pi list.pi serialport.pi stream.pi types.pi unsupported.pi unsupported.test.pi
+          pikoc lint index.pi list.pi serialport.pi stream.pi types.pi unsupported.pi unsupported.test.pi
       - name: Tests
         if: ${{ matrix.linux }}
         run: |
-          pico test . | tee "$RUNNER_TEMP/test.log"
+          pikoc test . | tee "$RUNNER_TEMP/test.log"
           bash .github/tests-ran.sh "$RUNNER_TEMP/test.log"
       - name: Tests (without the Linux-only files)
         if: ${{ !matrix.linux }}
         run: |
           echo "::warning::serialport.test.pi and list.test.pi are skipped on ${{ matrix.target }}: they need termios, a pseudo-terminal and sysfs, and only the Linux backend exists."
-          pico test unsupported.test.pi | tee "$RUNNER_TEMP/test.log"
+          pikoc test unsupported.test.pi | tee "$RUNNER_TEMP/test.log"
           bash .github/tests-ran.sh "$RUNNER_TEMP/test.log"
       - name: A program using the package links
-        run: pico build examples/monitor.pi -o "$RUNNER_TEMP/monitor${{ startsWith(matrix.target, 'windows') && '.exe' || '' }}"
+        run: pikoc build examples/monitor.pi -o "$RUNNER_TEMP/monitor${{ startsWith(matrix.target, 'windows') && '.exe' || '' }}"

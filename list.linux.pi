@@ -1,5 +1,5 @@
 // The serial ports this machine has, from sysfs (Linux).
-import { attribute, classDevices, usbDeviceOf } from "padcom/pico-linux-sysfs"
+import { attribute, classDevices, usbDeviceOf } from "padcom/pikoc-linux-sysfs"
 import { PortInfo } from "./types"
 
 export { PortInfo } from "./types"

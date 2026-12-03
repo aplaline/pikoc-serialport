@@ -9,7 +9,7 @@ extern "C" {
 }
 
 async function tree(): Promise<string> throws Error {
-  const root = `/tmp/pico-serialport-sysfs-${getpid()}`
+  const root = `/tmp/pikoc-serialport-sysfs-${getpid()}`
   if (await exists(root)) {
     await remove(root, true)
   }
@@ -18,7 +18,13 @@ async function tree(): Promise<string> throws Error {
   await mkdir(devices + "/platform/serial8250", true)
   await mkdir(devices + "/platform/pl011", true)
   await mkdir(usb + "/1-1:1.0/ttyUSB0", true)
-  for (const [name, value] of [["idVendor", "0403"], ["idProduct", "6001"], ["serial", "A10K1D2X"], ["manufacturer", "FTDI"], ["product", "FT232R USB UART"]]) {
+  for (const [name, value] of [
+    ["idVendor", "0403"],
+    ["idProduct", "6001"],
+    ["serial", "A10K1D2X"],
+    ["manufacturer", "FTDI"],
+    ["product", "FT232R USB UART"]
+  ]) {
     await writeText(usb + "/" + name, value + "\n")
   }
   const tty = root + "/class/tty"

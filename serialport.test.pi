@@ -49,13 +49,23 @@ class Pty {
     unsafe {
       tcgetattr(master as c_int, ptr.bytes(tio))
     }
-    return [new DataView(tio).getUint32(CFLAG_OFFSET, true), unsafe { cfgetospeed(ptr.bytes(tio)) } as int]
+    try {
+      return [
+        new DataView(tio).getUint32(CFLAG_OFFSET, true),
+        unsafe { cfgetospeed(ptr.bytes(tio)) } as int
+      ]
+    } catch (e: RangeError) {
+      panic(`pty settings: ${e.message}`)
+    }
   }
 }
 
 const text = (b: Uint8Array?) => if (b == null) "<end>" else new TextDecoder().decode(b)
 
-async function readText(read: () => Promise<Uint8Array?, Error>, n: int): Promise<string> throws Error {
+async function readText(
+  read: () => Promise<Uint8Array?, Error>,
+  n: int
+): Promise<string> throws Error {
   let got = ""
   while (got.length < n) {
     got += text(await read())
@@ -90,7 +100,10 @@ function appliesTheSettings(): void {
   const pty = new Pty()
   // A pty forces CS8 without parity whatever is set (pty_set_termios), so only speed and stop bits
   // show here; framesBits covers the rest.
-  const port = openPort(pty.path, { baudRate: 57600, dataBits: 7, parity: Parity.Even, stopBits: 2 })
+  const port = openPort(
+    pty.path,
+    { baudRate: 57600, dataBits: 7, parity: Parity.Even, stopBits: 2 }
+  )
   const s = pty.settings()
   expect(s[1]).toBe(t.B57600 as int)
   expect((s[0] & (t.CSTOPB as int)) != 0).toBe(true)
@@ -101,9 +114,15 @@ function appliesTheSettings(): void {
 function framesBits(): void {
   const c = framing(0, { baudRate: 9600, parity: Parity.Odd, flowControl: FlowControl.Hardware })
   expect(c & (t.CSIZE as int)).toBe(t.CS8 as int)
-  expect((c & (t.PARODD as int)) != 0 && (c & (t.CRTSCTS as int)) != 0 && (c & (t.CSTOPB as int)) == 0).toBe(true)
+  expect((c & (t.PARODD as int)) != 0 && (c & (t.CRTSCTS as int)) != 0 &&
+      (c & (t.CSTOPB as int)) == 0).toBe(true)
   // What was set before goes: 8N1 over 7E2 + RTS/CTS clears them.
-  expect(framing(c | (t.CSTOPB as int), { baudRate: 9600 }) & ((t.PARENB as int) | (t.CSTOPB as int) | (t.CRTSCTS as int))).toBe(0)
+  expect(
+    framing(
+      c | (t.CSTOPB as int),
+      { baudRate: 9600 }
+    ) & ((t.PARENB as int) | (t.CSTOPB as int) | (t.CRTSCTS as int))
+  ).toBe(0)
 }
 
 function codeOf(open: () => void throws SerialError): string {

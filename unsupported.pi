@@ -1,6 +1,5 @@
 // Serial ports where this package has no backend yet: a program still builds and runs, it just
 // finds no ports and can't open one.
-import { Reader } from "std/process"
 import { ByteStream } from "./stream"
 import { PortInfo, SerialError, SerialOptions } from "./types"
 
@@ -31,7 +30,7 @@ export class SerialPort implements ByteStream {
 
   public close(): void {}
 
-  public asyncIterator(): Reader {
+  public asyncIterator(): AsyncIterator<Uint8Array, IoError> {
     panic(unsupported(path).message)
   }
 }
@@ -42,6 +41,9 @@ export function openPort(path: string, _options: SerialOptions): SerialPort thro
 }
 
 /// No ports.
-export async function listPorts(_sysfs: string = "/sys", _dev: string = "/dev"): Promise<PortInfo[]> {
+export async function listPorts(
+  _sysfs: string = "/sys",
+  _dev: string = "/dev"
+): Promise<PortInfo[]> {
   return []
 }
