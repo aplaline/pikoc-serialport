@@ -10,7 +10,7 @@ permissions:
 
 env:
   # 0.10.1 (0.10.0 plus #195: parallel workers fetch git dependencies safely); 0.10.0 is the first release with std/posix, std/streams' ByteStream and DataView, which this package uses (README).
-  PIKOC_VERSION: 0.15.1
+  PIKOC_VERSION: 0.15.2
 
 jobs:
   ci:
