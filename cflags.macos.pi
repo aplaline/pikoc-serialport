@@ -1,0 +1,15 @@
+// termios c_cflag bits on macOS (sys/termios.h, the same on arm64 and x86_64). Written out rather than imported: a build for
+// macOS on another machine has no macOS headers, and termios.h's CRTSCTS is a macro the header import leaves out.
+
+export const CSIZE: int = 0x300
+export const CS5: int = 0x0
+export const CS6: int = 0x100
+export const CS7: int = 0x200
+export const CS8: int = 0x300
+export const CSTOPB: int = 0x400
+export const CREAD: int = 0x800
+export const PARENB: int = 0x1000
+export const PARODD: int = 0x2000
+export const CLOCAL: int = 0x8000
+/// CCTS_OFLOW | CRTS_IFLOW.
+export const CRTSCTS: int = 0x30000

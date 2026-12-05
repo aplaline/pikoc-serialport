@@ -1,4 +1,4 @@
-// The termios calls a serial port needs (Linux first), declared directly: header import's
+// The termios calls a serial port needs on Linux, declared directly: header import's
 // `struct termios` would tie the code to one libc's layout, so the struct is a byte buffer of
 // `TERMIOS_BYTES`, passed as `ptr.bytes(view)`. The generic POSIX calls (`open`, `ioctl`, `fcntl`,
 // `errno`, …) come from std/posix, declared once for every package.

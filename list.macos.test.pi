@@ -1,0 +1,30 @@
+// listPorts on macOS, against the machine's own IOKit registry: what it finds has to look like what IOKit holds (any Mac has
+// at least /dev/cu.debug-console or a Bluetooth port, and USB ports only where an adapter is plugged in).
+import { describe, it, expect } from "std/test"
+import { listPorts } from "./list"
+
+async function findsCalloutDevices(): Promise<void> throws Error {
+  const ports = await listPorts()
+  for (const p of ports) {
+    expect(p.path.startsWith("/dev/cu.")).toBe(true)
+  }
+  const paths = ports.map((p) => p.path)
+  const sorted = paths.slice(0)
+  sorted.sort()
+  expect(paths.join(",")).toBe(sorted.join(","))
+}
+
+async function usbIdsAreHex(): Promise<void> throws Error {
+  for (const p of await listPorts()) {
+    if (p.vendorId != null) {
+      expect(p.vendorId!.length).toBe(4)
+      expect(p.productId != null && p.productId!.length == 4).toBe(true)
+      expect(p.vendorId! == p.vendorId!.toLowerCase()).toBe(true)
+    }
+  }
+}
+
+describe("listPorts (macOS)", () => {
+  it("finds callout devices, in name order", findsCalloutDevices)
+  it("gives USB ids as four lowercase hex digits", usbIdsAreHex)
+})

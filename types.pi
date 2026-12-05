@@ -4,7 +4,14 @@ export enum Parity { None, Even, Odd }
 
 export enum FlowControl { None, Hardware }
 
+/// The rates every backend takes (Linux's termios.h names them; macOS and Windows take any, but a port opens alike everywhere).
+export const STANDARD_RATES: int[] = [
+  1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1500000, 2000000,
+  3000000, 4000000
+]
+
 export struct SerialOptions {
+  /// One of `STANDARD_RATES`.
   baudRate: int
   /// 5, 6, 7 or 8 (default 8).
   dataBits?: int

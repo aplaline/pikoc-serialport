@@ -1,0 +1,206 @@
+// A serial port on Windows: a COM port opened exclusively, with the options' DCB (win32.pi). It's a `ByteStream`.
+//
+// The port is opened for overlapped I/O, and each read and write is started and then checked from the event loop
+// (`GetOverlappedResult` without waiting), with a short wait between checks. Not through the runtime's I/O threads: they read
+// a handle with a synchronous ReadFile, and Windows runs the synchronous calls on one handle one at a time, so a write would
+// wait behind a read that waits for data. COMMTIMEOUTS make a read return at once with what has arrived; an empty one is
+// tried again after a wait (1 ms, up to `IDLE_MS` while nothing comes).
+import { delay } from "std/timers"
+import { ByteStream } from "./stream"
+import { SerialError, SerialOptions } from "./types"
+import {
+  ERROR_IO_INCOMPLETE,
+  ERROR_IO_PENDING,
+  dcbOf,
+  devicePath,
+  failureOf,
+  getU32,
+  timeouts
+} from "./win32"
+
+export { FlowControl, Parity, SerialError, SerialOptions } from "./types"
+
+@link("kernel32")
+extern "C" {
+  function CreateFileA(name: string, access: u32, share: u32, security: ptr<void>?, disposition: u32, flags: u32,
+    template: ptr<void>?): isize
+  function GetCommState(h: isize, dcb: ptr<u8>): c_int
+  function SetCommState(h: isize, dcb: ptr<u8>): c_int
+  function SetCommTimeouts(h: isize, timeouts: ptr<u8>): c_int
+  function ReadFile(h: isize, buffer: ptr<u8>, n: u32, done: ptr<u8>?, overlapped: ptr<u8>): c_int
+  function WriteFile(h: isize, buffer: ptr<u8>, n: u32, done: ptr<u8>?, overlapped: ptr<u8>): c_int
+  function GetOverlappedResult(h: isize, overlapped: ptr<u8>, done: ptr<u8>, wait: c_int): c_int
+  function CancelIoEx(h: isize, overlapped: ptr<u8>?): c_int
+  function PurgeComm(h: isize, flags: u32): c_int
+  function CloseHandle(h: isize): c_int
+  function GetLastError(): u32
+}
+
+const GENERIC_READ_WRITE: u32 = 0xC0000000 as u32
+const OPEN_EXISTING: u32 = 3
+const FILE_FLAG_OVERLAPPED: u32 = 0x40000000
+const INVALID_HANDLE: isize = -1
+/// PURGE_TXCLEAR | PURGE_RXCLEAR.
+const PURGE_BOTH: u32 = 0x4 | 0x8
+/// sizeof(OVERLAPPED) on 64-bit Windows.
+const OVERLAPPED_BYTES: int = 32
+
+/// How much one read takes at most.
+const CHUNK: int = 4096
+/// The longest wait between two tries of a read while nothing arrives (ms).
+const IDLE_MS: int = 10
+
+function lastError(): int {
+  return GetLastError() as int
+}
+
+export class SerialPort implements ByteStream {
+  public readonly path: string
+  public readonly options: SerialOptions
+  handle: isize
+  closed: bool = false
+  readonly buffer: Uint8Array = new Uint8Array(CHUNK)
+
+  constructor(path: string, options: SerialOptions, handle: isize) {
+    this.path = path
+    this.options = options
+    this.handle = handle
+  }
+
+  /// Waits for the overlapped operation `ov` (started, `started` its call's result) to finish: how many bytes it moved, or
+  /// the Windows error it failed with as a negative number. A port closed meanwhile cancels it (-995, aborted).
+  async finish(ov: Uint8Array, started: c_int): Promise<int> throws Error {
+    const done = new Uint8Array(4)
+    if (started == 0) {
+      const e = lastError()
+      if (e != ERROR_IO_PENDING) {
+        return -e
+      }
+    }
+    while (true) {
+      if (unsafe { GetOverlappedResult(handle, ptr.bytes(ov), ptr.bytes(done), 0) } != 0) {
+        return getU32(done, 0)
+      }
+      const e = lastError()
+      if (e != ERROR_IO_INCOMPLETE) {
+        return -e
+      }
+      if (closed) {
+        return -995
+      }
+      await delay(1)
+    }
+    panic("unreachable")
+  }
+
+  /// The next bytes received, as soon as some are there; null once the port is closed or gone.
+  public async read(): Promise<Uint8Array?> throws Error {
+    if (closed) {
+      throw new SerialError("CLOSED", `${path} is closed`)
+    }
+    let wait = 1
+    while (!closed) {
+      const ov = new Uint8Array(OVERLAPPED_BYTES)
+      const started = unsafe {
+        ReadFile(handle, ptr.bytes(buffer), CHUNK as u32, null, ptr.bytes(ov))
+      }
+      const n = await finish(ov, started)
+      if (n > 0) {
+        return buffer.slice(0, n)
+      }
+      if (n < 0) {
+        // Closed (aborted), or the port is gone (an adapter unplugged): the end, as on Linux.
+        return null
+      }
+      await delay(wait)
+      wait = if (wait * 2 > IDLE_MS) IDLE_MS else wait * 2
+    }
+    // Closed while waiting.
+    return null
+  }
+
+  /// Sends all of `bytes`.
+  public async write(bytes: Uint8Array): Promise<void> throws Error {
+    let sent = 0
+    while (sent < bytes.length) {
+      if (closed) {
+        throw new SerialError("CLOSED", `${path} is closed`)
+      }
+      // A copy that stays put while Windows sends from it.
+      const rest = bytes.slice(sent)
+      const ov = new Uint8Array(OVERLAPPED_BYTES)
+      const started = unsafe {
+        WriteFile(handle, ptr.bytes(rest), rest.length as u32, null, ptr.bytes(ov))
+      }
+      const n = await finish(ov, started)
+      if (n < 0) {
+        if (closed) {
+          throw new SerialError("CLOSED", `${path} is closed`)
+        }
+        throw failureOf(path, "writing", -n)
+      }
+      sent += n
+    }
+  }
+
+  /// Drops what was received but not read yet, and what was written but not sent yet.
+  public flush(): void {
+    if (!closed) {
+      PurgeComm(handle, PURGE_BOTH)
+    }
+  }
+
+  /// Closes the port. A `read()` still waiting settles with `null`, as at the end.
+  public close(): void {
+    if (closed) {
+      return
+    }
+    closed = true
+    unsafe {
+      CancelIoEx(handle, null)
+    }
+    CloseHandle(handle)
+  }
+
+  /// `for await (const chunk of port)`.
+  public asyncIterator(): AsyncIterator<Uint8Array, Error> {
+    return __asyncOf(() => this.read())
+  }
+}
+
+/// Opens `path` (`COM5`, or `\\.\COM5`) exclusively with `options`.
+export function openPort(path: string, options: SerialOptions): SerialPort throws SerialError {
+  // The options first: a port isn't opened for options it can't take.
+  const dcb = dcbOf(options)
+  const h = unsafe {
+    CreateFileA(
+      devicePath(path),
+      GENERIC_READ_WRITE,
+      0,
+      null,
+      OPEN_EXISTING,
+      FILE_FLAG_OVERLAPPED,
+      null
+    )
+  }
+  if (h == INVALID_HANDLE) {
+    throw failureOf(path, "opening it", lastError())
+  }
+  let failed: SerialError? = null
+  const current = new Uint8Array(dcb.length)
+  unsafe {
+    // A device that isn't a COM port (NUL, a disk) fails here.
+    if (GetCommState(h, ptr.bytes(current)) == 0) {
+      failed = failureOf(path, "reading its settings", lastError())
+    } else if (SetCommState(h, ptr.bytes(dcb)) == 0) {
+      failed = failureOf(path, "applying its settings", lastError())
+    } else if (SetCommTimeouts(h, ptr.bytes(timeouts())) == 0) {
+      failed = failureOf(path, "setting its timeouts", lastError())
+    }
+  }
+  if (failed != null) {
+    CloseHandle(h)
+    throw failed!
+  }
+  new SerialPort(path, options, h)
+}

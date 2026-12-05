@@ -1,0 +1,38 @@
+// The Windows backend on a machine with no serial ports to spare (a CI runner): what it refuses, and the listing. Moving bytes
+// needs a port pair (com0com) that runners don't have; the computations are in win32.test.pi.
+import { describe, it, expect } from "std/test"
+import { listPorts } from "./list"
+import { SerialError, openPort } from "./serialport"
+
+function codeOf(open: () => void throws SerialError): string {
+  try {
+    open()
+    "opened"
+  } catch (e: SerialError) {
+    e.code
+  }
+}
+
+function refuses(): void {
+  expect(codeOf(() => { openPort("COM250", { baudRate: 115200 }) })).toBe("NOT_FOUND")
+  // NUL opens, but isn't a COM port: GetCommState fails.
+  expect(codeOf(() => { openPort("NUL", { baudRate: 115200 }) })).toBe("NOT_A_SERIAL_PORT")
+  expect(codeOf(() => { openPort("COM1", { baudRate: 12345 }) })).toBe("UNSUPPORTED")
+  expect(codeOf(() => { openPort("COM1", { baudRate: 9600, dataBits: 9 }) })).toBe("UNSUPPORTED")
+}
+
+async function lists(): Promise<void> throws Error {
+  const ports = await listPorts()
+  let last = -1
+  for (const p of ports) {
+    expect(p.path.startsWith("COM")).toBe(true)
+    const n = parseInt(p.path.substring(3))
+    expect(n > last).toBe(true)
+    last = n
+  }
+}
+
+describe("SerialPort (Windows)", () => {
+  it("refuses missing ports, devices that aren't COM ports and unsupported options", refuses)
+  it("lists COM ports in number order", lists)
+})

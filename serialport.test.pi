@@ -1,13 +1,15 @@
-// SerialPort against a pseudo-terminal pair: the slave stands in for a serial device (it's a tty,
-// so termios applies) and the test drives the other end.
+// SerialPort against a pseudo-terminal pair, on Linux and macOS: the slave stands in for a serial device (it's a tty, so
+// termios applies) and the test drives the other end.
 import { describe, it, expect } from "std/test"
 import { delay } from "std/timers"
 import { Reader, Writer } from "std/process"
 import * as t from "c:termios.h"
-import * as f from "c:fcntl.h"
-import { dup } from "std/posix"
+import { O_NOCTTY, O_RDWR, dup } from "std/posix"
 import { CFLAG_OFFSET, TERMIOS_BYTES, cfgetospeed, tcgetattr, cfmakeraw, tcsetattr } from "./posix"
 import { FlowControl, Parity, SerialError, framing, openPort } from "./serialport"
+import { CRTSCTS } from "./tty"
+
+const macos: bool = comptime if (target.os == "macos") true else false
 
 extern "C" {
   function posix_openpt(flags: c_int): c_int
@@ -23,7 +25,7 @@ class Pty {
   public writer: Writer
 
   constructor() {
-    const m = posix_openpt(f.O_RDWR | f.O_NOCTTY)
+    const m = posix_openpt((O_RDWR | O_NOCTTY) as c_int)
     grantpt(m)
     unlockpt(m)
     const name = new Uint8Array(128)
@@ -114,14 +116,14 @@ function appliesTheSettings(): void {
 function framesBits(): void {
   const c = framing(0, { baudRate: 9600, parity: Parity.Odd, flowControl: FlowControl.Hardware })
   expect(c & (t.CSIZE as int)).toBe(t.CS8 as int)
-  expect((c & (t.PARODD as int)) != 0 && (c & (t.CRTSCTS as int)) != 0 &&
+  expect((c & (t.PARODD as int)) != 0 && (c & CRTSCTS) != 0 &&
       (c & (t.CSTOPB as int)) == 0).toBe(true)
   // What was set before goes: 8N1 over 7E2 + RTS/CTS clears them.
   expect(
     framing(
       c | (t.CSTOPB as int),
       { baudRate: 9600 }
-    ) & ((t.PARENB as int) | (t.CSTOPB as int) | (t.CRTSCTS as int))
+    ) & ((t.PARENB as int) | (t.CSTOPB as int) | CRTSCTS)
   ).toBe(0)
 }
 
@@ -137,7 +139,10 @@ function codeOf(open: () => void throws SerialError): string {
 function refuses(): void {
   const pty = new Pty()
   const first = openPort(pty.path, { baudRate: 9600 })
-  expect(codeOf(() => { openPort(pty.path, { baudRate: 9600 }) })).toBe("BUSY")
+  // macOS doesn't keep a pty slave exclusive (a real port is: a second open of /dev/cu.* fails with EBUSY).
+  if (!macos) {
+    expect(codeOf(() => { openPort(pty.path, { baudRate: 9600 }) })).toBe("BUSY")
+  }
   first.close()
   expect(codeOf(() => { openPort("/nonexistent/tty", { baudRate: 9600 }) })).toBe("NOT_FOUND")
   expect(codeOf(() => { openPort("/dev/null", { baudRate: 9600 }) })).toBe("NOT_A_SERIAL_PORT")

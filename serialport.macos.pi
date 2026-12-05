@@ -1,0 +1,191 @@
+// A serial port on macOS: opened exclusively, configured raw with the options' speed and framing. It's a `ByteStream`.
+//
+// Unlike Linux, it doesn't read through the runtime's I/O threads: they wait with poll(), and macOS's "does not support
+// devices" (poll(2), BUGS), so a read would block in read() instead, where `close()` can't end it.
+// The descriptor stays non-blocking instead, and reads and writes are tried on the event loop, waiting a little (1 ms, up to
+// `IDLE_MS` while nothing comes) between tries.
+import { delay } from "std/timers"
+import { EAGAIN, EINTR, ENODEV, F_SETFL, O_CLOEXEC, O_NOCTTY, O_NONBLOCK, O_RDWR, close as closeFd, errno, fcntl, ioctl, open as openFd,
+  read as readFd, write as writeFd } from "std/posix"
+import {
+  CFLAG_OFFSET,
+  TERMIOS_BYTES,
+  TERMIOS_MAX_SPEED,
+  cfmakeraw,
+  cfsetspeed,
+  speedConstant,
+  tcflush,
+  tcgetattr,
+  tcsetattr
+} from "./posix"
+import { ByteStream } from "./stream"
+import { check, failure, framing } from "./tty"
+import { SerialError, SerialOptions } from "./types"
+
+export { framing } from "./tty"
+export { FlowControl, Parity, SerialError, SerialOptions } from "./types"
+
+/// `_IO('t', 13)` and `_IO('t', 14)`: make a tty exclusive (further opens fail with EBUSY), and undo it.
+const TIOCEXCL: int = 0x2000740D
+const TIOCNXCL: int = 0x2000740E
+/// `_IOW('T', 2, speed_t)`: any rate, past termios.h's (IOKit/serial/ioss.h).
+const IOSSIOSPEED: int = 0x80085402
+/// termios.h's TCSANOW and TCIOFLUSH on macOS.
+const TCSANOW: int = 0
+const TCIOFLUSH: int = 3
+
+/// How much one read takes at most.
+const CHUNK: int = 4096
+/// The longest wait between two tries of a read while nothing arrives (ms).
+const IDLE_MS: int = 10
+
+/// Raw mode, the speed and the framing on `fd`.
+function configure(fd: c_int, path: string, options: SerialOptions): void throws SerialError {
+  const speed = speedConstant(options.baudRate)
+  check(speed >= 0, `baudRate ${options.baudRate} isn't a standard rate`)
+  const tio = new Uint8Array(TERMIOS_BYTES)
+  const p = unsafe { ptr.bytes(tio) }
+  if (unsafe { tcgetattr(fd, p) } != 0) {
+    throw failure(path, "reading its settings")
+  }
+  unsafe {
+    cfmakeraw(p)
+  }
+  // A rate past termios.h's goes in with IOSSIOSPEED once the rest is set; termios gets the fastest it knows meanwhile.
+  const fast = speed > TERMIOS_MAX_SPEED
+  if (unsafe { cfsetspeed(p, (if (fast) TERMIOS_MAX_SPEED else speed) as usize) } != 0) {
+    throw failure(path, `setting ${options.baudRate} baud`)
+  }
+  // `tio` is a whole termios, so the c_cflag at CFLAG_OFFSET is in range. Its low 32 bits hold every flag that's set here.
+  try {
+    const view = new DataView(tio)
+    view.setUint32(CFLAG_OFFSET, framing(view.getUint32(CFLAG_OFFSET, true), options), true)
+  } catch (e: RangeError) {
+    panic(`serialport: ${e.message}`)
+  }
+  if (unsafe { tcsetattr(fd, TCSANOW as c_int, p) } != 0) {
+    throw failure(path, "applying its settings")
+  }
+  if (fast) {
+    // A speed_t (64 bits), little-endian as both Macs are.
+    const rate = new Uint8Array(8)
+    for (let i = 0; i < 4; i++) {
+      rate[i] = ((speed >> (8 * i)) & 0xFF) as u8
+    }
+    if (unsafe { ioctl(fd, IOSSIOSPEED as c_ulong, ptr.bytes(rate)) } != 0) {
+      throw failure(path, `setting ${options.baudRate} baud`)
+    }
+  }
+}
+
+export class SerialPort implements ByteStream {
+  public readonly path: string
+  public readonly options: SerialOptions
+  fd: int
+  closed: bool = false
+  readonly buffer: Uint8Array = new Uint8Array(CHUNK)
+
+  constructor(path: string, options: SerialOptions, fd: int) {
+    this.path = path
+    this.options = options
+    this.fd = fd
+  }
+
+  /// The next bytes received, as soon as some are there; null once the port is closed or gone.
+  public async read(): Promise<Uint8Array?> throws Error {
+    if (closed) {
+      throw new SerialError("CLOSED", `${path} is closed`)
+    }
+    let wait = 1
+    while (!closed) {
+      const n = unsafe { readFd(fd as c_int, ptr.bytes(buffer), CHUNK as usize) } as int
+      if (n > 0) {
+        return buffer.slice(0, n)
+      }
+      if (n == 0) {
+        // The other end hung up (a USB adapter unplugged): as at the end of a stream.
+        return null
+      }
+      const e = errno()
+      if (e != EAGAIN && e != EINTR) {
+        // Gone (ENXIO, EIO when unplugged): the end, as on Linux.
+        return null
+      }
+      await delay(wait)
+      wait = if (wait * 2 > IDLE_MS) IDLE_MS else wait * 2
+    }
+    // Closed while waiting.
+    return null
+  }
+
+  /// Sends all of `bytes`.
+  public async write(bytes: Uint8Array): Promise<void> throws Error {
+    let sent = 0
+    while (sent < bytes.length) {
+      if (closed) {
+        throw new SerialError("CLOSED", `${path} is closed`)
+      }
+      const rest = bytes.subarray(sent)
+      const n = unsafe { writeFd(fd as c_int, ptr.bytes(rest), rest.length as usize) } as int
+      if (n > 0) {
+        sent += n
+        continue
+      }
+      const e = errno()
+      if (n < 0 && e != EAGAIN && e != EINTR) {
+        throw failure(path, "writing")
+      }
+      // The output buffer is full: wait for it to drain.
+      await delay(1)
+    }
+  }
+
+  /// Drops what was received but not read yet, and what was written but not sent yet.
+  public flush(): void {
+    if (!closed) {
+      tcflush(fd as c_int, TCIOFLUSH as c_int)
+    }
+  }
+
+  /// Closes the port. A `read()` still waiting settles with `null`, as at the end.
+  public close(): void {
+    if (closed) {
+      return
+    }
+    closed = true
+    ioctl(fd as c_int, TIOCNXCL as c_ulong)
+    closeFd(fd as c_int)
+  }
+
+  /// `for await (const chunk of port)`.
+  public asyncIterator(): AsyncIterator<Uint8Array, Error> {
+    return __asyncOf(() => this.read())
+  }
+}
+
+/// Opens `path` (a callout device, `/dev/cu.*`: a `/dev/tty.*` one waits for carrier) exclusively with `options`.
+export function openPort(path: string, options: SerialOptions): SerialPort throws SerialError {
+  // Non-blocking from the start, and it stays so (see the top of the file).
+  const fd = openFd(path, (O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC) as c_int)
+  if (fd < 0) {
+    throw failure(path, "opening it")
+  }
+  if (ioctl(fd, TIOCEXCL as c_ulong) != 0) {
+    const e = failure(path, "making it exclusive")
+    if (e.errno == ENODEV) {
+      // What macOS says for a device that isn't a tty (/dev/null), where Linux says ENOTTY.
+      e.code = "NOT_A_SERIAL_PORT"
+    }
+    closeFd(fd)
+    throw e
+  }
+  try {
+    configure(fd, path, options)
+  } catch (e: SerialError) {
+    ioctl(fd, TIOCNXCL as c_ulong)
+    closeFd(fd)
+    throw e
+  }
+  fcntl(fd, F_SETFL as c_int, (O_RDWR | O_NONBLOCK) as c_int)
+  new SerialPort(path, options, fd as int)
+}

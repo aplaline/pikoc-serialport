@@ -19,11 +19,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x64, runner: ubuntu-24.04, linux: true }
-          - { target: linux-arm64, runner: ubuntu-24.04-arm, linux: true }
-          - { target: macos-arm64, runner: macos-15, linux: false }
-          - { target: windows-x64, runner: windows-2025, linux: false }
-          - { target: windows-arm64, runner: windows-11-arm, linux: false }
+          - { target: linux-x64, runner: ubuntu-24.04, os: linux }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, os: linux }
+          - { target: macos-arm64, runner: macos-15, os: macos }
+          - { target: windows-x64, runner: windows-2025, os: windows }
+          - { target: windows-arm64, runner: windows-11-arm, os: windows }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     defaults:
@@ -52,25 +52,30 @@ jobs:
         run: |
           pikoc --version
           pikoc fmt --check .
+      # Each system lints and tests its own backend, the shared files, and win32.pi's computations (which call nothing of
+      # Windows). A backend's files name another system's constants and calls, and its tests need that system: `pikoc test .`
+      # would run them all.
+      - name: Choose the files
+        run: |
+          shared="index.pi list.pi serialport.pi stream.pi types.pi unsupported.pi unsupported.test.pi win32.pi win32.test.pi"
+          case "${{ matrix.os }}" in
+            linux)
+              lint="$shared tty.pi cflags.linux.pi posix.linux.pi serialport.linux.pi list.linux.pi serialport.test.pi list.test.pi"
+              tests="unsupported.test.pi win32.test.pi serialport.test.pi list.test.pi" ;;
+            macos)
+              lint="$shared tty.pi cflags.macos.pi posix.macos.pi serialport.macos.pi list.macos.pi serialport.test.pi list.macos.test.pi"
+              tests="unsupported.test.pi win32.test.pi serialport.test.pi list.macos.test.pi" ;;
+            windows)
+              lint="$shared serialport.windows.pi list.windows.pi serialport.windows.test.pi"
+              tests="unsupported.test.pi win32.test.pi serialport.windows.test.pi" ;;
+          esac
+          echo "LINT_FILES=$lint" >> "$GITHUB_ENV"
+          echo "TEST_FILES=$tests" >> "$GITHUB_ENV"
       - name: Lint
-        if: ${{ matrix.linux }}
-        run: pikoc lint .
-      # Off Linux the Linux backend can't be checked: it names termios constants other systems lack.
-      - name: Lint (without the Linux-only files)
-        if: ${{ !matrix.linux }}
-        run: |
-          echo "::warning::serialport.linux.pi, list.linux.pi, posix.pi and their tests aren't linted on ${{ matrix.target }}: they use Linux's termios."
-          pikoc lint index.pi list.pi serialport.pi stream.pi types.pi unsupported.pi unsupported.test.pi
+        run: pikoc lint $LINT_FILES
       - name: Tests
-        if: ${{ matrix.linux }}
         run: |
-          pikoc test . | tee "$RUNNER_TEMP/test.log"
-          bash .github/tests-ran.sh "$RUNNER_TEMP/test.log"
-      - name: Tests (without the Linux-only files)
-        if: ${{ !matrix.linux }}
-        run: |
-          echo "::warning::serialport.test.pi and list.test.pi are skipped on ${{ matrix.target }}: they need termios, a pseudo-terminal and sysfs, and only the Linux backend exists."
-          pikoc test unsupported.test.pi | tee "$RUNNER_TEMP/test.log"
+          pikoc test $TEST_FILES | tee "$RUNNER_TEMP/test.log"
           bash .github/tests-ran.sh "$RUNNER_TEMP/test.log"
       - name: A program using the package links
         run: pikoc build examples/monitor.pi -o "$RUNNER_TEMP/monitor${{ startsWith(matrix.target, 'windows') && '.exe' || '' }}"

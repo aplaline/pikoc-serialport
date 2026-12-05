@@ -1,0 +1,225 @@
+// What the Windows backend computes without calling Windows: the DCB and COMMTIMEOUTS it sets, the device path for a port's
+// name, the USB ids in a device instance id, and the errors. Kept apart from the calls (serialport.windows.pi,
+// list.windows.pi) so that win32.test.pi checks it on every platform.
+import { FlowControl, Parity, STANDARD_RATES, SerialError, SerialOptions } from "./types"
+
+/// sizeof(DCB) and sizeof(COMMTIMEOUTS).
+export const DCB_BYTES: int = 28
+export const TIMEOUTS_BYTES: int = 20
+
+/// DCB's flag bits (one DWORD of bit-fields, at offset 8).
+const F_BINARY: int = 1 << 0
+const F_PARITY: int = 1 << 1
+const F_OUTX_CTS_FLOW: int = 1 << 2
+/// fDtrControl, bits 4-5: DTR_CONTROL_ENABLE (DTR on while the port is open; a USB CDC device such as an autopilot may wait
+/// for it before it sends).
+const DTR_ENABLE: int = 1 << 4
+/// fRtsControl, bits 12-13: RTS_CONTROL_ENABLE, or RTS_CONTROL_HANDSHAKE for hardware flow control.
+const RTS_ENABLE: int = 1 << 12
+const RTS_HANDSHAKE: int = 2 << 12
+
+function check(cond: bool, message: string): void throws SerialError {
+  if (!cond) {
+    throw new SerialError("UNSUPPORTED", message)
+  }
+}
+
+function putU32(b: Uint8Array, at: int, v: int): void {
+  for (let i = 0; i < 4; i++) {
+    b[at + i] = ((v >> (8 * i)) & 0xFF) as u8
+  }
+}
+
+function putU16(b: Uint8Array, at: int, v: int): void {
+  b[at] = (v & 0xFF) as u8
+  b[at + 1] = ((v >> 8) & 0xFF) as u8
+}
+
+export function getU32(b: Uint8Array, at: int): int {
+  return (b[at] as int) | ((b[at + 1] as int) << 8) | ((b[at + 2] as int) << 16) | ((b[at + 3] as int) << 24)
+}
+
+/// The DCB for `options`: binary mode, the rate and framing, DTR on, RTS on or for handshaking, no XON/XOFF, no error
+/// replacement, no abort on error.
+export function dcbOf(options: SerialOptions): Uint8Array throws SerialError {
+  const dataBits = options.dataBits ?? 8
+  const stopBits = options.stopBits ?? 1
+  check(STANDARD_RATES.includes(options.baudRate), `baudRate ${options.baudRate} isn't a standard rate`)
+  check(dataBits >= 5 && dataBits <= 8, `dataBits ${dataBits}: use 5 to 8`)
+  check(stopBits == 1 || stopBits == 2, `stopBits ${stopBits}: use 1 or 2`)
+  const parity = options.parity ?? Parity.None
+  const hardware = (options.flowControl ?? FlowControl.None) == FlowControl.Hardware
+  const d = new Uint8Array(DCB_BYTES)
+  putU32(d, 0, DCB_BYTES)
+  putU32(d, 4, options.baudRate)
+  let flags = F_BINARY | DTR_ENABLE
+  if (parity != Parity.None) {
+    flags = flags | F_PARITY
+  }
+  flags = if (hardware) flags | F_OUTX_CTS_FLOW | RTS_HANDSHAKE else flags | RTS_ENABLE
+  putU32(d, 8, flags)
+  // XonLim and XoffLim (used only with XON/XOFF, which is off, but SetCommState checks them).
+  putU16(d, 14, 2048)
+  putU16(d, 16, 512)
+  d[18] = dataBits as u8
+  // NOPARITY 0, ODDPARITY 1, EVENPARITY 2.
+  d[19] = match (parity) {
+    None => 0 as u8,
+    Odd => 1 as u8,
+    Even => 2 as u8,
+  }
+  // ONESTOPBIT 0, TWOSTOPBITS 2.
+  d[20] = (if (stopBits == 2) 2 else 0) as u8
+  // XonChar, XoffChar.
+  d[21] = 0x11
+  d[22] = 0x13
+  return d
+}
+
+/// COMMTIMEOUTS that make a read return at once with what has arrived (MAXDWORD interval, no totals), and writes wait as long
+/// as they take.
+export function timeouts(): Uint8Array {
+  const t = new Uint8Array(TIMEOUTS_BYTES)
+  putU32(t, 0, 0xFFFFFFFF)
+  return t
+}
+
+/// The device path for a port's name: `COM5` (and `com5`) becomes `\\.\COM5`, which every COM port opens by (COM10 and up
+/// only open that way); a path that already is one stays.
+export function devicePath(name: string): string {
+  if (name.startsWith("\\\\")) {
+    return name
+  }
+  return `\\\\.\\${name.toUpperCase()}`
+}
+
+/// A port's number, for sorting `COM2` before `COM10` (-1 when the name has none).
+export function portNumber(name: string): int {
+  const upper = name.toUpperCase()
+  if (!upper.startsWith("COM") || upper.length == 3) {
+    return -1
+  }
+  if (upper.length > 12) {
+    return -1
+  }
+  for (let i = 3; i < upper.length; i++) {
+    const c = upper[i]
+    if (c < '0' || c > '9') {
+      return -1
+    }
+  }
+  return parseInt(upper.substring(3))
+}
+
+/// What a device instance id says about a USB device.
+export struct UsbIds {
+  vendorId: string
+  productId: string
+  /// The device's serial number, when the id carries it: not for one interface of a composite device (`&MI_xx`, whose last
+  /// part Windows makes up), nor for a device without one.
+  serialNumber?: string
+}
+
+/// Four hex digits after `tag` (`VID_`, `PID_`) in `id`, in lower case, or null.
+function hexAfter(id: string, tag: string): string? {
+  const at = id.indexOf(tag)
+  if (at < 0 || at + tag.length + 4 > id.length) {
+    return null
+  }
+  const digits = id.substring(at + tag.length, at + tag.length + 4).toLowerCase()
+  for (let i = 0; i < 4; i++) {
+    const c = digits[i]
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return null
+    }
+  }
+  return digits
+}
+
+/// The USB ids in a device instance id, or null for a device that isn't on USB:
+/// - `USB\VID_1209&PID_5741\2000330014513132` (the serial number last);
+/// - `USB\VID_1209&PID_5741&MI_00\7&2A3B4C5D&0&0000` (an interface of a composite device: no serial number);
+/// - `FTDIBUS\VID_0403+PID_6001+A50285BIA\0000` (FTDI's driver: the serial number after the ids).
+export function usbIdsOf(instanceId: string): UsbIds? {
+  const id = instanceId.toUpperCase()
+  const vendor = hexAfter(id, "VID_")
+  const product = hexAfter(id, "PID_")
+  if (vendor == null || product == null) {
+    return null
+  }
+  const parts = instanceId.split("\\")
+  let serial: string? = null
+  if (id.startsWith("FTDIBUS\\") && parts.length >= 2) {
+    const fields = parts[1].split("+")
+    if (fields.length >= 3 && fields[2] != "") {
+      serial = fields[2]
+    }
+  } else if (parts.length >= 3 && parts[1].toUpperCase().indexOf("&MI_") < 0) {
+    // A serial number Windows made up (no iSerialNumber) has '&' in it.
+    if (parts[2] != "" && parts[2].indexOf("&") < 0) {
+      serial = parts[2]
+    }
+  }
+  const out: UsbIds = { vendorId: vendor!, productId: product!, serialNumber: serial }
+  return out
+}
+
+/// Whether an instance id is one interface of a composite device (its parent is the device, with the serial number).
+export function isInterface(instanceId: string): bool {
+  return instanceId.toUpperCase().indexOf("&MI_") >= 0
+}
+
+/// A UTF-16LE string from the first `length` bytes of `bytes`, up to the first NUL.
+export function utf16(bytes: Uint8Array, length: int): string {
+  let end = 0
+  const limit = if (length < bytes.length) length else bytes.length
+  while (end + 1 < limit && (bytes[end] != 0 || bytes[end + 1] != 0)) {
+    end += 2
+  }
+  return new TextDecoder("utf-16le").decode(bytes.subarray(0, end))
+}
+
+/// A GUID's 16 bytes, as Windows lays them out (the first three fields little-endian), from `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
+export function guid(text: string): Uint8Array {
+  const hex = text.split("-").join("")
+  const raw = new Uint8Array(16)
+  for (let i = 0; i < 16; i++) {
+    raw[i] = parseInt(hex.substring(2 * i, 2 * i + 2), 16) as u8
+  }
+  const out = new Uint8Array(16)
+  const order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+  for (let i = 0; i < 16; i++) {
+    out[i] = raw[order[i]]
+  }
+  return out
+}
+
+/// Windows' error codes that the backend tells apart.
+export const ERROR_FILE_NOT_FOUND: int = 2
+export const ERROR_PATH_NOT_FOUND: int = 3
+export const ERROR_ACCESS_DENIED: int = 5
+export const ERROR_INVALID_HANDLE: int = 6
+export const ERROR_INVALID_FUNCTION: int = 1
+export const ERROR_SHARING_VIOLATION: int = 32
+export const ERROR_NOT_SUPPORTED: int = 50
+export const ERROR_INVALID_PARAMETER: int = 87
+export const ERROR_IO_PENDING: int = 997
+export const ERROR_IO_INCOMPLETE: int = 996
+
+/// The error for a failed call on `path` with Windows error `code`. A COM port another program has open refuses with
+/// ERROR_ACCESS_DENIED, so that is BUSY; a device that isn't a serial port fails the comm calls.
+export function failureOf(path: string, what: string, code: int): SerialError {
+  const kind = if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) "NOT_FOUND"
+    else if (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION) "BUSY"
+    else if (code == ERROR_INVALID_FUNCTION || code == ERROR_INVALID_HANDLE ||
+        code == ERROR_NOT_SUPPORTED ||
+        code == ERROR_INVALID_PARAMETER) "NOT_A_SERIAL_PORT"
+          else "IO"
+  const why = match (kind) {
+    "NOT_FOUND" => "no such port",
+    "BUSY" => "in use by another program (or not allowed)",
+    "NOT_A_SERIAL_PORT" => "not a serial port",
+    _ => "failed",
+  }
+  new SerialError(kind, `${path}: ${what}: ${why} (Windows error ${code})`, code)
+}

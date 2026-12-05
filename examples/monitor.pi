@@ -2,6 +2,7 @@
 //
 //   pikoc run examples/monitor.pi                         lists the ports
 //   pikoc run examples/monitor.pi -- /dev/ttyUSB0 115200  what you type goes to the port, what arrives is printed
+//                                                          (/dev/cu.usbmodem1101 on macOS, COM5 on Windows)
 import { args, stdin, stdout, stderr, exit } from "std/process"
 import { SerialError, SerialPort, listPorts, openPort } from "../index"
 

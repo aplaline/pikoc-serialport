@@ -1,0 +1,112 @@
+// What the Windows backend computes, checked on every platform (it calls nothing of Windows).
+import { describe, it, expect } from "std/test"
+import { FlowControl, Parity, SerialError } from "./types"
+import {
+  DCB_BYTES,
+  dcbOf,
+  devicePath,
+  failureOf,
+  getU32,
+  guid,
+  isInterface,
+  portNumber,
+  timeouts,
+  usbIdsOf,
+  utf16
+} from "./win32"
+
+function buildsTheDcb(): void {
+  const d = dcbOf({ baudRate: 115200 })
+  expect(d.length).toBe(DCB_BYTES)
+  expect(getU32(d, 0)).toBe(28)
+  expect(getU32(d, 4)).toBe(115200)
+  // fBinary, DTR_CONTROL_ENABLE, RTS_CONTROL_ENABLE.
+  expect(getU32(d, 8)).toBe(0x1 | 0x10 | 0x1000)
+  expect(`${d[18]} ${d[19]} ${d[20]}`).toBe("8 0 0")
+}
+
+function framesAndHandshakes(): void {
+  const d = dcbOf(
+    {
+      baudRate: 921600,
+      dataBits: 7,
+      parity: Parity.Even,
+      stopBits: 2,
+      flowControl: FlowControl.Hardware
+    }
+  )
+  expect(getU32(d, 4)).toBe(921600)
+  // fBinary, fParity, fOutxCtsFlow, DTR_CONTROL_ENABLE, RTS_CONTROL_HANDSHAKE.
+  expect(getU32(d, 8)).toBe(0x1 | 0x2 | 0x4 | 0x10 | 0x2000)
+  expect(`${d[18]} ${d[19]} ${d[20]}`).toBe("7 2 2")
+  expect(dcbOf({ baudRate: 9600, parity: Parity.Odd })[19]).toBe(1)
+}
+
+function codeOf(make: () => void throws SerialError): string {
+  try {
+    make()
+    "made"
+  } catch (e: SerialError) {
+    e.code
+  }
+}
+
+function refusesOptions(): void {
+  expect(codeOf(() => { dcbOf({ baudRate: 12345 }) })).toBe("UNSUPPORTED")
+  expect(codeOf(() => { dcbOf({ baudRate: 9600, dataBits: 9 }) })).toBe("UNSUPPORTED")
+  expect(codeOf(() => { dcbOf({ baudRate: 9600, stopBits: 3 }) })).toBe("UNSUPPORTED")
+}
+
+function readsReturnAtOnce(): void {
+  const t = timeouts()
+  expect(getU32(t, 0)).toBe(0xFFFFFFFF)
+  expect(getU32(t, 4) + getU32(t, 8) + getU32(t, 12) + getU32(t, 16)).toBe(0)
+}
+
+function namesDevices(): void {
+  expect(devicePath("COM5")).toBe("\\\\.\\COM5")
+  expect(devicePath("com12")).toBe("\\\\.\\COM12")
+  expect(devicePath("\\\\.\\COM3")).toBe("\\\\.\\COM3")
+  expect(portNumber("COM10")).toBe(10)
+  expect(portNumber("com2")).toBe(2)
+  expect(portNumber("LPT1")).toBe(-1)
+}
+
+function readsUsbIds(): void {
+  const plain = usbIdsOf("USB\\VID_1209&PID_5741\\2000330014513132")!
+  expect(`${plain.vendorId}:${plain.productId} ${plain.serialNumber ?? "-"}`).toBe("1209:5741 2000330014513132")
+  const composite = usbIdsOf("USB\\VID_2341&PID_8036&MI_00\\7&2A3B4C5D&0&0000")!
+  expect(`${composite.vendorId}:${composite.productId} ${composite.serialNumber ?? "-"}`).toBe("2341:8036 -")
+  expect(isInterface("USB\\VID_2341&PID_8036&MI_00\\7&2A3B4C5D&0&0000")).toBe(true)
+  const ftdi = usbIdsOf("FTDIBUS\\VID_0403+PID_6001+A50285BIA\\0000")!
+  expect(`${ftdi.vendorId}:${ftdi.productId} ${ftdi.serialNumber ?? "-"}`).toBe("0403:6001 A50285BIA")
+  const madeUp = usbIdsOf("USB\\VID_1A86&PID_7523\\5&1F2E3D4C&0&2")!
+  expect(`${madeUp.vendorId}:${madeUp.productId} ${madeUp.serialNumber ?? "-"}`).toBe("1a86:7523 -")
+  expect(usbIdsOf("ACPI\\PNP0501\\1") == null).toBe(true)
+}
+
+function decodesUtf16AndGuids(): void {
+  const b = Uint8Array.from([0x4D, 0, 0x61, 0, 0x74, 0, 0x65, 0, 0x6B, 0, 0, 0, 0x58, 0])
+  expect(utf16(b, b.length)).toBe("Matek")
+  const g = guid("4d36e978-e325-11ce-bfc1-08002be10318")
+  expect(`${g[0]} ${g[3]} ${g[4]} ${g[6]} ${g[8]} ${g[15]}`).toBe(`${0x78} ${0x4D} ${0x25} ${0xCE} ${0xBF} ${0x18}`)
+}
+
+function mapsErrors(): void {
+  expect(failureOf("COM9", "opening it", 2).code).toBe("NOT_FOUND")
+  expect(failureOf("COM9", "opening it", 5).code).toBe("BUSY")
+  expect(failureOf("NUL", "reading its settings", 1).code).toBe("NOT_A_SERIAL_PORT")
+  expect(failureOf("COM9", "writing", 31).code).toBe("IO")
+  expect(failureOf("COM9", "opening it", 5).errno).toBe(5)
+}
+
+describe("the Windows backend's computations", () => {
+  it("builds the DCB for 8N1", buildsTheDcb)
+  it("sets framing, parity and RTS/CTS in the DCB", framesAndHandshakes)
+  it("refuses options it can't set", refusesOptions)
+  it("makes reads return at once", readsReturnAtOnce)
+  it("names device paths and sorts COM ports by number", namesDevices)
+  it("reads USB ids and serial numbers from instance ids", readsUsbIds)
+  it("decodes UTF-16 and lays out GUIDs", decodesUtf16AndGuids)
+  it("maps Windows errors", mapsErrors)
+})

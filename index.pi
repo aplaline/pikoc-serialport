@@ -1,5 +1,6 @@
-// pikoc-serialport: serial ports for Pikoc (Linux first; macOS and Windows follow), and the
-// transport-neutral ByteStream that protocol libraries consume.
+// pikoc-serialport: serial ports for Pikoc (Linux, macOS and Windows), and the transport-neutral ByteStream that protocol
+// libraries consume.
 export { ByteStream } from "./stream"
 export { FlowControl, Parity, SerialError, SerialOptions, SerialPort, openPort } from "./serialport"
 export { PortInfo, listPorts } from "./list"
+export { STANDARD_RATES } from "./types"

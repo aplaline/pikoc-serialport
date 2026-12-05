@@ -1,0 +1,54 @@
+// What the POSIX backends (Linux, macOS) share: the termios c_cflag bits for a port's framing and flow control, and the
+// errors. The bits are each system's (cflags.<os>.pi); only c_cflag's low 32 bits are used (where it is wider, as on macOS,
+// the rest is left alone).
+import { CLOCAL, CREAD, CRTSCTS, CS5, CS6, CS7, CS8, CSIZE, CSTOPB, PARENB, PARODD } from "./cflags"
+import { EACCES, EBUSY, ENOENT, ENOTTY, EPERM, errno, errnoMessage } from "std/posix"
+import { FlowControl, Parity, SerialError, SerialOptions } from "./types"
+
+export { CRTSCTS } from "./cflags"
+
+/// The error for a failed call on `path`, from errno.
+export function failure(path: string, what: string): SerialError {
+  const e = errno()
+  const code = if (e == ENOENT) "NOT_FOUND" else if (e == EACCES || e == EPERM) "PERMISSION_DENIED" else if (e == EBUSY) "BUSY"
+    else if (e == ENOTTY) "NOT_A_SERIAL_PORT" else "IO"
+  new SerialError(code, `${path}: ${what}: ${errnoMessage(e)}`, e)
+}
+
+export function check(cond: bool, message: string): void throws SerialError {
+  if (!cond) {
+    throw new SerialError("UNSUPPORTED", message)
+  }
+}
+
+/// The `c_cflag` bits for the options' framing and flow control, over `cflag`.
+export function framing(cflag: int, options: SerialOptions): int throws SerialError {
+  const dataBits = options.dataBits ?? 8
+  const stopBits = options.stopBits ?? 1
+  check(dataBits >= 5 && dataBits <= 8, `dataBits ${dataBits}: use 5 to 8`)
+  check(stopBits == 1 || stopBits == 2, `stopBits ${stopBits}: use 1 or 2`)
+  const size = match (dataBits) {
+    5 => CS5,
+    6 => CS6,
+    7 => CS7,
+    _ => CS8,
+  }
+  let c = (cflag & ~CSIZE & ~PARENB & ~PARODD & ~CSTOPB
+      & ~CRTSCTS) | size | CREAD | CLOCAL
+  match (options.parity ?? Parity.None) {
+    Even => {
+      c = c | PARENB
+    },
+    Odd => {
+      c = c | PARENB | PARODD
+    },
+    None => {},
+  }
+  if (stopBits == 2) {
+    c = c | CSTOPB
+  }
+  if ((options.flowControl ?? FlowControl.None) == FlowControl.Hardware) {
+    c = c | CRTSCTS
+  }
+  return c
+}

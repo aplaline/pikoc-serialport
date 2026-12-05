@@ -1,0 +1,28 @@
+// The termios calls a serial port needs on macOS, declared directly as posix.linux.pi does for Linux: `struct termios` is a byte
+// buffer of `TERMIOS_BYTES`, passed as `ptr.bytes(view)`. macOS's termios differs from Linux's in two ways that matter here:
+// its flag words are `unsigned long` (64 bits), so c_cflag is at 16, and `speed_t` is the rate itself rather than a code.
+// termios.h's speeds stop at 230400; a faster rate is set with the IOSSIOSPEED ioctl (serialport.macos.pi).
+import { STANDARD_RATES } from "./types"
+
+export extern "C" {
+  function tcgetattr(fd: c_int, p: ptr<u8>): c_int
+  function tcsetattr(fd: c_int, when: c_int, p: ptr<u8>): c_int
+  function tcflush(fd: c_int, queue: c_int): c_int
+  function cfmakeraw(p: ptr<u8>): void
+  function cfsetspeed(p: ptr<u8>, speed: usize): c_int
+  function cfgetospeed(p: ptr<u8>): usize
+}
+
+/// Room for a `struct termios` (macOS's is 72 bytes).
+export const TERMIOS_BYTES: int = 256
+
+/// `c_cflag`'s offset in `struct termios` (after c_iflag and c_oflag, 64 bits each).
+export const CFLAG_OFFSET: int = 16
+
+/// The fastest rate termios.h names; above it, IOSSIOSPEED.
+export const TERMIOS_MAX_SPEED: int = 230400
+
+/// The speed for `baud` (on macOS the rate itself), or -1 for a rate that isn't one of the standard ones every backend takes.
+export function speedConstant(baud: int): int {
+  if (STANDARD_RATES.includes(baud)) baud else -1
+}

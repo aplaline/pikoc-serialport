@@ -3,8 +3,18 @@
 // `Reader`/`Writer` on the port's descriptors). It's a `ByteStream`.
 import * as t from "c:termios.h"
 import { Reader, Writer } from "std/process"
-import { EACCES, EBUSY, ENOENT, ENOTTY, EPERM, F_SETFL, O_CLOEXEC, O_NOCTTY, O_NONBLOCK, O_RDWR, close as closeFd, dup, errno,
-  errnoMessage, fcntl, ioctl, open as openFd } from "std/posix"
+import {
+  F_SETFL,
+  O_CLOEXEC,
+  O_NOCTTY,
+  O_NONBLOCK,
+  O_RDWR,
+  close as closeFd,
+  dup,
+  fcntl,
+  ioctl,
+  open as openFd
+} from "std/posix"
 import {
   CFLAG_OFFSET,
   TERMIOS_BYTES,
@@ -16,59 +26,16 @@ import {
   tcsetattr
 } from "./posix"
 import { ByteStream } from "./stream"
-import { FlowControl, Parity, SerialError, SerialOptions } from "./types"
+import { check, failure, framing } from "./tty"
+import { SerialError, SerialOptions } from "./types"
 
+export { framing } from "./tty"
 export { FlowControl, Parity, SerialError, SerialOptions } from "./types"
 
 /// The ioctl that makes a tty exclusive: further opens fail with EBUSY (Linux).
 const TIOCEXCL: int = 0x540C
 /// Undoes TIOCEXCL. Closing clears it on a real port, but not on a tty that outlives its last close (a pty slave).
 const TIOCNXCL: int = 0x540D
-
-function failure(path: string, what: string): SerialError {
-  const e = errno()
-  const code = if (e == ENOENT) "NOT_FOUND" else if (e == EACCES || e == EPERM) "PERMISSION_DENIED" else if (e == EBUSY) "BUSY"
-    else if (e == ENOTTY) "NOT_A_SERIAL_PORT" else "IO"
-  new SerialError(code, `${path}: ${what}: ${errnoMessage(e)}`, e)
-}
-
-function check(cond: bool, message: string): void throws SerialError {
-  if (!cond) {
-    throw new SerialError("UNSUPPORTED", message)
-  }
-}
-
-/// The `c_cflag` bits for the options' framing and flow control, over `cflag`.
-export function framing(cflag: int, options: SerialOptions): int throws SerialError {
-  const dataBits = options.dataBits ?? 8
-  const stopBits = options.stopBits ?? 1
-  check(dataBits >= 5 && dataBits <= 8, `dataBits ${dataBits}: use 5 to 8`)
-  check(stopBits == 1 || stopBits == 2, `stopBits ${stopBits}: use 1 or 2`)
-  const size = match (dataBits) {
-    5 => t.CS5 as int,
-    6 => t.CS6 as int,
-    7 => t.CS7 as int,
-    _ => t.CS8 as int,
-  }
-  let c = (cflag & ~(t.CSIZE as int) & ~(t.PARENB as int) & ~(t.PARODD as int) & ~(t.CSTOPB as int)
-      & ~(t.CRTSCTS as int)) | size | (t.CREAD as int) | (t.CLOCAL as int)
-  match (options.parity ?? Parity.None) {
-    Even => {
-      c = c | (t.PARENB as int)
-    },
-    Odd => {
-      c = c | (t.PARENB as int) | (t.PARODD as int)
-    },
-    None => {},
-  }
-  if (stopBits == 2) {
-    c = c | (t.CSTOPB as int)
-  }
-  if ((options.flowControl ?? FlowControl.None) == FlowControl.Hardware) {
-    c = c | (t.CRTSCTS as int)
-  }
-  return c
-}
 
 /// Raw mode, the speed and the framing on `fd`.
 function configure(fd: c_int, path: string, options: SerialOptions): void throws SerialError {

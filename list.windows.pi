@@ -1,0 +1,231 @@
+// The serial ports this machine has, from SetupAPI (Windows): every present device of the Ports class with a `PortName` of
+// `COMn`, and for one on USB its vendor and product ids and serial number (from its device instance id, or its parent's for
+// one interface of a composite device), its name as the device reports it, and its driver's manufacturer.
+import { PortInfo } from "./types"
+import { getU32, guid, isInterface, portNumber, usbIdsOf, utf16 } from "./win32"
+
+export { PortInfo } from "./types"
+
+@link("setupapi")
+extern "C" {
+  function SetupDiGetClassDevsA(
+    classGuid: ptr<u8>,
+    enumerator: ptr<u8>?,
+    parent: isize,
+    flags: u32
+  ): isize
+  function SetupDiEnumDeviceInfo(set: isize, index: u32, data: ptr<u8>): c_int
+  function SetupDiGetDeviceInstanceIdA(
+    set: isize,
+    data: ptr<u8>,
+    buffer: ptr<u8>,
+    size: u32,
+    required: ptr<u8>?
+  ): c_int
+  function SetupDiOpenDevRegKey(
+    set: isize,
+    data: ptr<u8>,
+    scope: u32,
+    profile: u32,
+    keyType: u32,
+    access: u32
+  ): isize
+  function SetupDiGetDeviceRegistryPropertyA(set: isize, data: ptr<u8>, property: u32, type: ptr<u8>?, buffer: ptr<u8>,
+    size: u32, required: ptr<u8>?): c_int
+  function SetupDiGetDevicePropertyW(set: isize, data: ptr<u8>, key: ptr<u8>, type: ptr<u8>, buffer: ptr<u8>, size: u32,
+    required: ptr<u8>?, flags: u32): c_int
+  function SetupDiDestroyDeviceInfoList(set: isize): c_int
+}
+
+@link("advapi32")
+extern "C" {
+  function RegQueryValueExA(
+    key: isize,
+    name: string,
+    reserved: ptr<u8>?,
+    type: ptr<u8>?,
+    data: ptr<u8>,
+    size: ptr<u8>
+  ): c_int
+  function RegCloseKey(key: isize): c_int
+}
+
+@link("cfgmgr32")
+extern "C" {
+  function CM_Get_Parent(parent: ptr<u8>, devInst: u32, flags: u32): u32
+  function CM_Get_Device_IDA(devInst: u32, buffer: ptr<u8>, size: u32, flags: u32): u32
+}
+
+/// The Ports class (COM and LPT): GUID_DEVCLASS_PORTS.
+const PORTS_CLASS: string = "4d36e978-e325-11ce-bfc1-08002be10318"
+/// DEVPKEY_Device_BusReportedDeviceDesc: the name a USB device gives itself (iProduct).
+const BUS_REPORTED_NAME: string = "540b947e-8b40-45bc-a8a2-6a0b894cbda2"
+const DIGCF_PRESENT: u32 = 0x2
+const INVALID: isize = -1
+/// sizeof(SP_DEVINFO_DATA) on 64-bit Windows, and where its DevInst is.
+const DEVINFO_BYTES: int = 32
+const DEVINST_OFFSET: int = 20
+/// DICS_FLAG_GLOBAL, DIREG_DEV, KEY_READ.
+const DICS_FLAG_GLOBAL: u32 = 1
+const DIREG_DEV: u32 = 1
+const KEY_READ: u32 = 0x20019
+/// SPDRP_DEVICEDESC, SPDRP_MFG.
+const SPDRP_DEVICEDESC: u32 = 0x0
+const SPDRP_MFG: u32 = 0xB
+
+/// A C string from `bytes`, up to its NUL.
+function text(bytes: Uint8Array): string {
+  return string.fromCBytes(bytes)
+}
+
+function u32Bytes(v: int): Uint8Array {
+  const b = new Uint8Array(4)
+  for (let i = 0; i < 4; i++) {
+    b[i] = ((v >> (8 * i)) & 0xFF) as u8
+  }
+  return b
+}
+
+/// The port name (`COM5`) in the device's registry key, or null.
+function portNameOf(set: isize, data: Uint8Array): string? {
+  const key = unsafe {
+    SetupDiOpenDevRegKey(set, ptr.bytes(data), DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ)
+  }
+  if (key == INVALID) {
+    return null
+  }
+  const value = new Uint8Array(256)
+  const size = u32Bytes(255)
+  const status = unsafe {
+    RegQueryValueExA(key, "PortName", null, null, ptr.bytes(value), ptr.bytes(size))
+  }
+  RegCloseKey(key)
+  return if (status == 0) text(value) else null
+}
+
+function instanceIdOf(set: isize, data: Uint8Array): string? {
+  const buffer = new Uint8Array(512)
+  if (unsafe {
+    SetupDiGetDeviceInstanceIdA(set, ptr.bytes(data), ptr.bytes(buffer), 512, null)
+  } == 0) {
+    return null
+  }
+  return text(buffer)
+}
+
+/// The instance id of the device's parent (for an interface, the composite device), or null.
+function parentIdOf(data: Uint8Array): string? {
+  const parent = new Uint8Array(4)
+  if (unsafe { CM_Get_Parent(ptr.bytes(parent), getU32(data, DEVINST_OFFSET) as u32, 0) } != 0) {
+    return null
+  }
+  const buffer = new Uint8Array(512)
+  if (unsafe { CM_Get_Device_IDA(getU32(parent, 0) as u32, ptr.bytes(buffer), 512, 0) } != 0) {
+    return null
+  }
+  return text(buffer)
+}
+
+function registryText(set: isize, data: Uint8Array, property: u32): string? {
+  const buffer = new Uint8Array(512)
+  if (unsafe {
+    SetupDiGetDeviceRegistryPropertyA(
+      set,
+      ptr.bytes(data),
+      property,
+      null,
+      ptr.bytes(buffer),
+      512,
+      null
+    )
+  } == 0) {
+    return null
+  }
+  const s = text(buffer)
+  return if (s == "") null else s
+}
+
+/// The name the device reports on its bus (USB's iProduct), or null.
+function busReportedName(set: isize, data: Uint8Array): string? {
+  // A DEVPROPKEY: the GUID, then the property id (4).
+  const key = new Uint8Array(20)
+  const id = guid(BUS_REPORTED_NAME)
+  for (let i = 0; i < 16; i++) {
+    key[i] = id[i]
+  }
+  key[16] = 4
+  const type = new Uint8Array(4)
+  const buffer = new Uint8Array(512)
+  const required = new Uint8Array(4)
+  if (unsafe {
+    SetupDiGetDevicePropertyW(
+      set,
+      ptr.bytes(data),
+      ptr.bytes(key),
+      ptr.bytes(type),
+      ptr.bytes(buffer),
+      512,
+      ptr.bytes(required),
+      0
+    )
+  } == 0) {
+    return null
+  }
+  try {
+    const s = utf16(buffer, getU32(required, 0))
+    return if (s == "") null else s
+  } catch (e: Error) {
+    return null
+  }
+}
+
+/// The driver's manufacturer, unless it is Windows' own class driver (usbser.sys says "Microsoft"), which isn't the device's.
+function manufacturerOf(set: isize, data: Uint8Array): string? {
+  const m = registryText(set, data, SPDRP_MFG)
+  if (m == null || m! == "Microsoft" || m!.startsWith("(")) {
+    return null
+  }
+  return m
+}
+
+/// The serial ports, COM1 before COM2 before COM10. A port on a USB device has its ids and names.
+export async function listPorts(): Promise<PortInfo[]> {
+  const ports: PortInfo[] = []
+  const set = unsafe { SetupDiGetClassDevsA(ptr.bytes(guid(PORTS_CLASS)), null, 0, DIGCF_PRESENT) }
+  if (set == INVALID) {
+    return ports
+  }
+  for (let i = 0; i < 1024; i++) {
+    const data = new Uint8Array(DEVINFO_BYTES)
+    data[0] = DEVINFO_BYTES as u8
+    if (unsafe { SetupDiEnumDeviceInfo(set, i as u32, ptr.bytes(data)) } == 0) {
+      // ERROR_NO_MORE_ITEMS.
+      break
+    }
+    const name = portNameOf(set, data)
+    if (name == null || portNumber(name!) < 0) {
+      // A printer port (LPTn), or no port name.
+      continue
+    }
+    const info: PortInfo = { path: name! }
+    const id = instanceIdOf(set, data)
+    const usb = if (id == null) null else usbIdsOf(id!)
+    if (usb != null) {
+      info.vendorId = usb!.vendorId
+      info.productId = usb!.productId
+      info.serialNumber = usb!.serialNumber
+      if (info.serialNumber == null && isInterface(id!)) {
+        const parent = parentIdOf(data)
+        if (parent != null) {
+          info.serialNumber = usbIdsOf(parent!)?.serialNumber
+        }
+      }
+      info.manufacturer = manufacturerOf(set, data)
+      info.product = busReportedName(set, data) ?? registryText(set, data, SPDRP_DEVICEDESC)
+    }
+    ports.push(info)
+  }
+  SetupDiDestroyDeviceInfoList(set)
+  ports.sort((a: PortInfo, b: PortInfo) => portNumber(a.path) - portNumber(b.path))
+  return ports
+}

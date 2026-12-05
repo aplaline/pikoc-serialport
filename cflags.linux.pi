@@ -1,0 +1,14 @@
+// termios c_cflag bits on Linux, from the system's termios.h.
+import * as t from "c:termios.h"
+
+export const CSIZE: int = t.CSIZE as int
+export const CS5: int = t.CS5 as int
+export const CS6: int = t.CS6 as int
+export const CS7: int = t.CS7 as int
+export const CS8: int = t.CS8 as int
+export const CSTOPB: int = t.CSTOPB as int
+export const CREAD: int = t.CREAD as int
+export const PARENB: int = t.PARENB as int
+export const PARODD: int = t.PARODD as int
+export const CLOCAL: int = t.CLOCAL as int
+export const CRTSCTS: int = t.CRTSCTS as int

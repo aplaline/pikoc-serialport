@@ -1,0 +1,279 @@
+// The serial ports this machine has, from IOKit (macOS): every IOSerialBSDClient, by its callout device (`/dev/cu.*`), and
+// for one on a USB device the device's ids and names, found up its parents in the IOService plane.
+//
+// IOKit and CoreFoundation are opened with dlopen, as pikoc's runtime opens Security.framework (decision 347): pikoc can't
+// link frameworks, and a program that lists ports then needs no SDK to build for macOS.
+import { PortInfo } from "./types"
+
+export { PortInfo } from "./types"
+
+@link("dl")
+extern "C" {
+  function dlopen(path: string, flags: c_int): ptr<void>?
+  function dlsym(handle: ptr<void>?, name: string): ptr<void>?
+}
+
+/// RTLD_NOW | RTLD_LOCAL.
+const RTLD: int = 0x2 | 0x4
+const IOKIT: string = "/System/Library/Frameworks/IOKit.framework/IOKit"
+const CORE_FOUNDATION: string = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+/// kCFStringEncodingUTF8, kCFNumberSInt64Type, kIORegistryIterateRecursively | kIORegistryIterateParents.
+const UTF8: int = 0x08000100
+const SINT64: int = 4
+const PARENTS: int = 1 | 2
+
+type ServiceMatching = extern "C" (name: string) => ptr<void>?
+type GetMatchingServices = extern "C" (
+  mainPort: u32,
+  matching: ptr<void>?,
+  iterator: ptr<u8>
+) => c_int
+type IteratorNext = extern "C" (iterator: u32) => u32
+type ObjectRelease = extern "C" (object: u32) => c_int
+type CreateProperty = extern "C" (
+  entry: u32,
+  key: ptr<void>,
+  allocator: ptr<void>?,
+  options: u32
+) => ptr<void>?
+type SearchProperty = extern "C" (
+  entry: u32,
+  plane: string,
+  key: ptr<void>,
+  allocator: ptr<void>?,
+  options: u32
+) => ptr<void>?
+type StringCreate = extern "C" (allocator: ptr<void>?, text: string, encoding: u32) => ptr<void>?
+type StringGet = extern "C" (s: ptr<void>, buffer: ptr<u8>, size: isize, encoding: u32) => u8
+type TypeOf = extern "C" (cf: ptr<void>) => usize
+type TypeId = extern "C" () => usize
+type NumberGet = extern "C" (n: ptr<void>, type: isize, out: ptr<u8>) => u8
+type Release = extern "C" (cf: ptr<void>) => void
+
+/// The IOKit and CoreFoundation calls the listing makes.
+class IOKit {
+  public readonly serviceMatching: ServiceMatching
+  public readonly getMatchingServices: GetMatchingServices
+  public readonly iteratorNext: IteratorNext
+  public readonly objectRelease: ObjectRelease
+  readonly createProperty: CreateProperty
+  readonly searchProperty: SearchProperty
+  readonly stringCreate: StringCreate
+  readonly stringGet: StringGet
+  readonly typeOf: TypeOf
+  readonly stringType: usize
+  readonly numberType: usize
+  readonly numberGet: NumberGet
+  readonly release: Release
+
+  constructor(
+    serviceMatching: ServiceMatching,
+    getMatchingServices: GetMatchingServices,
+    iteratorNext: IteratorNext,
+    objectRelease: ObjectRelease,
+    createProperty: CreateProperty,
+    searchProperty: SearchProperty,
+    stringCreate: StringCreate,
+    stringGet: StringGet,
+    typeOf: TypeOf,
+    stringType: usize,
+    numberType: usize,
+    numberGet: NumberGet,
+    release: Release
+  ) {
+    this.serviceMatching = serviceMatching
+    this.getMatchingServices = getMatchingServices
+    this.iteratorNext = iteratorNext
+    this.objectRelease = objectRelease
+    this.createProperty = createProperty
+    this.searchProperty = searchProperty
+    this.stringCreate = stringCreate
+    this.stringGet = stringGet
+    this.typeOf = typeOf
+    this.stringType = stringType
+    this.numberType = numberType
+    this.numberGet = numberGet
+    this.release = release
+  }
+
+  /// The calls, or null when a framework or one of them isn't there.
+  public static load(): IOKit? {
+    const io = unsafe { dlopen(IOKIT, RTLD as c_int) }
+    const cf = unsafe { dlopen(CORE_FOUNDATION, RTLD as c_int) }
+    if (io == null || cf == null) {
+      return null
+    }
+    const names = [
+      "IOServiceMatching", "IOServiceGetMatchingServices", "IOIteratorNext", "IOObjectRelease",
+      "IORegistryEntryCreateCFProperty", "IORegistryEntrySearchCFProperty"
+    ]
+    const cfNames = [
+      "CFStringCreateWithCString", "CFStringGetCString", "CFGetTypeID", "CFStringGetTypeID", "CFNumberGetTypeID",
+      "CFNumberGetValue", "CFRelease"
+    ]
+    const found: ptr<void>[] = []
+    for (const n of names) {
+      const p = unsafe { dlsym(io, n) }
+      if (p == null) {
+        return null
+      }
+      found.push(p!)
+    }
+    for (const n of cfNames) {
+      const p = unsafe { dlsym(cf, n) }
+      if (p == null) {
+        return null
+      }
+      found.push(p!)
+    }
+    unsafe {
+      const stringTypeId = found[9] as TypeId
+      const numberTypeId = found[10] as TypeId
+      return new IOKit(
+        found[0] as ServiceMatching,
+        found[1] as GetMatchingServices,
+        found[2] as IteratorNext,
+        found[3] as ObjectRelease,
+        found[4] as CreateProperty,
+        found[5] as SearchProperty,
+        found[6] as StringCreate,
+        found[7] as StringGet,
+        found[8] as TypeOf,
+        stringTypeId(),
+        numberTypeId(),
+        found[11] as NumberGet,
+        found[12] as Release
+      )
+    }
+  }
+
+  /// A property of `entry` (`parents`: or of the nearest parent that has it), as CoreFoundation gives it; release it.
+  property(entry: u32, key: string, parents: bool): ptr<void>? {
+    const create = this.stringCreate
+    const search = this.searchProperty
+    const get = this.createProperty
+    const free = this.release
+    unsafe {
+      const k = create(null, key, UTF8 as u32)
+      if (k == null) {
+        return null
+      }
+      const value = if (parents) search(
+        entry,
+        "IOService",
+        k!,
+        null,
+        PARENTS as u32
+      ) else get(entry, k!, null, 0)
+      free(k!)
+      return value
+    }
+  }
+
+  /// A string property, or null when it's missing or not a string.
+  public text(entry: u32, key: string, parents: bool): string? {
+    const v = property(entry, key, parents)
+    if (v == null) {
+      return null
+    }
+    const kind = this.typeOf
+    const get = this.stringGet
+    const free = this.release
+    unsafe {
+      let out: string? = null
+      if (kind(v!) == stringType) {
+        const buffer = new Uint8Array(512)
+        if (get(v!, ptr.bytes(buffer), 512 as isize, UTF8 as u32) != 0) {
+          out = string.fromCBytes(buffer)
+        }
+      }
+      free(v!)
+      return out
+    }
+  }
+
+  /// A number property, or null when it's missing or not a number.
+  public number(entry: u32, key: string, parents: bool): int? {
+    const v = property(entry, key, parents)
+    if (v == null) {
+      return null
+    }
+    const kind = this.typeOf
+    const get = this.numberGet
+    const free = this.release
+    unsafe {
+      let out: int? = null
+      if (kind(v!) == numberType) {
+        const bytes = new Uint8Array(8)
+        if (get(v!, SINT64 as isize, ptr.bytes(bytes)) != 0) {
+          let n = 0
+          for (let i = 7; i >= 0; i--) {
+            n = (n << 8) | (bytes[i] as int)
+          }
+          out = n
+        }
+      }
+      free(v!)
+      return out
+    }
+  }
+}
+
+function hex4(n: int): string {
+  return n.toString(16).padStart(4, "0")
+}
+
+/// The serial ports, in name order. A port on a USB device has its ids and names.
+export async function listPorts(): Promise<PortInfo[]> {
+  const ports: PortInfo[] = []
+  const k = IOKit.load()
+  if (k == null) {
+    return ports
+  }
+  const kit = k!
+  const iterator = new Uint8Array(4)
+  const matching = kit.serviceMatching
+  const services = kit.getMatchingServices
+  const next = kit.iteratorNext
+  const releaseObject = kit.objectRelease
+  unsafe {
+    // kIOMainPortDefault is 0. The matching dictionary is consumed by the call.
+    if (services(0, matching("IOSerialBSDClient"), ptr.bytes(iterator)) != 0) {
+      return ports
+    }
+  }
+  const it = (iterator[0] as u32) | ((iterator[1] as u32) << 8) | ((iterator[2] as u32) << 16) | ((iterator[3] as u32) << 24)
+  while (true) {
+    const service = unsafe { next(it) }
+    if (service == 0) {
+      break
+    }
+    const path = kit.text(service, "IOCalloutDevice", false)
+    if (path != null) {
+      const info: PortInfo = { path: path! }
+      const vendor = kit.number(service, "idVendor", true)
+      const product = kit.number(service, "idProduct", true)
+      if (vendor != null && product != null) {
+        info.vendorId = hex4(vendor!)
+        info.productId = hex4(product!)
+        info.serialNumber = kit.text(service, "USB Serial Number", true) ??
+          kit.text(service, "kUSBSerialNumberString", true)
+        info.manufacturer = kit.text(service, "USB Vendor Name", true) ??
+          kit.text(service, "kUSBVendorString", true)
+        info.product = kit.text(service, "USB Product Name", true) ??
+          kit.text(service, "kUSBProductString", true)
+      }
+      ports.push(info)
+    }
+    unsafe {
+      releaseObject(service)
+    }
+  }
+  unsafe {
+    releaseObject(it)
+  }
+  ports.sort(
+    (a: PortInfo, b: PortInfo) => if (a.path < b.path) -1 else if (a.path > b.path) 1 else 0
+  )
+  return ports
+}
